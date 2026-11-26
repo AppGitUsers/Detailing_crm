@@ -1,9 +1,11 @@
-from datetime import timezone
+from datetime import timezone,timedelta
+from django.utils import timezone as dj_timezone
 import logging
 from decimal import Decimal
 from rest_framework import serializers
 from django.db import transaction
 from django.db.models import Q
+from .utils import check_vehicle_24h
 
 logger = logging.getLogger(__name__)
 
@@ -251,6 +253,20 @@ class FullJobCardCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError({'customer': 'Required when garage_id is not provided.'})
         if attrs.get('services') is None :
             raise serializers.ValidationError({'services': 'At least one service must be selected.'})
+
+        v = attrs['vehicle']
+        if v.get('is_new'):
+            vehicle_number = v.get('vehicle_number')
+        else:
+            vehicle_number = (CustomerAsset.objects.filter(pk=v.get('id'))
+                            .values_list('vehicle_number', flat=True).first())
+
+        block = check_vehicle_24h(vehicle_number)
+        if block:
+            raise serializers.ValidationError({
+                'vehicle': f"Job card {block['job_card_number']} already exists for {vehicle_number}. "
+                        f"New entry allowed after {block['next_allowed_at']} ({block['remaining_text']} left)."
+            })
         return attrs
 
     @transaction.atomic

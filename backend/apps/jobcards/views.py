@@ -6,7 +6,7 @@ from xml.parsers.expat import model
 from django.db import transaction
 from django.db.models import Count, Sum, Q, F
 from django.db.models.functions import Coalesce
-from apps.jobcards.utils import recalculate_total, compute_gst_split, recompute_payment_gst
+from apps.jobcards.utils import recalculate_total, compute_gst_split, recompute_payment_gst, check_vehicle_24h
 from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -1544,3 +1544,12 @@ class JobCardVehicleNumberView(APIView):
         qs= JobCard.objects.filter(customer_asset_id = vehicle_id)
         response = JobCardCustomerSerializer(qs , many =True)
         return Response(response.data)
+
+class VehicleJobCardCheckView(APIView):
+    """GET /check-vehicle/?vehicle_number=MH12AB1234"""
+    def get(self, request):
+        number = request.query_params.get('vehicle_number', '').strip()
+        if not number:
+            return Response({'error': 'vehicle_number required'}, status=status.HTTP_400_BAD_REQUEST)
+        block = check_vehicle_24h(number)
+        return Response({'allowed': block is None, 'block': block})

@@ -23,6 +23,7 @@ from .views import (
     SalesOrderPublicView,
     JobCardCustomerView,
     JobCardVehicleNumberView,
+    VehicleJobCardCheckView,
 )
 
 urlpatterns = [
@@ -77,4 +78,6 @@ urlpatterns = [
     # Public invoices (no auth — for WhatsApp share links)
     path('public/<uuid:share_token>/',       JobCardPublicInvoiceView.as_view(), name='jobcard-public-invoice'),
     path('sales-public/<uuid:share_token>/', SalesOrderPublicView.as_view(),     name='salesorder-public-invoice'),
+
+    path('check-vehicle/', VehicleJobCardCheckView.as_view(), name='jobcard-check-vehicle'),
 ]

@@ -2,6 +2,7 @@ import logging
 from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework.response import Response
+from rest_framework.pagination import PageNumberPagination
 from django.db.models import Q, OuterRef, Subquery
 from .models import Customer, CustomerAsset, VehicleCompany, VehicleModel, VehicleColour, GarageOwner, normalize_phone
 
@@ -15,6 +16,12 @@ from .serializers import (
 
 # ─── Customer ─────────────────────────────────────────
 
+class CustomerPagination(PageNumberPagination):
+    page_size = 20
+    page_size_query_param = 'page_size'
+    max_page_size = 100
+
+# ─── Pagination Customer ─────────────────────────────────────────
 class CustomerListView(APIView):
     def get(self, request):
         name = request.query_params.get('name', None)
@@ -22,8 +29,11 @@ class CustomerListView(APIView):
             customers = Customer.objects.filter(customer_name__icontains=name)
         else:
             customers = Customer.objects.all()
-        serializer = CustomerSerializer(customers, many=True)
-        return Response(serializer.data)
+
+        paginator = CustomerPagination()
+        page = paginator.paginate_queryset(customers, request)
+        serializer = CustomerSerializer(page, many=True)
+        return paginator.get_paginated_response(serializer.data)
 
     def post(self, request):
         logger.info("Customer create requested | name=%s phone=%s",
@@ -231,6 +241,13 @@ class VehicleFetchView(APIView):
         }, status=status.HTTP_200_OK)
 
 
+# ─── Vehicle Pagenation ────────────────────────────
+
+class VehiclePagination(PageNumberPagination):
+    page_size = 1
+    page_size_query_param = 'page_size'
+    max_page_size = 100
+
 # ─── Vehicle Lookup Tables ────────────────────────────
 
 class VehicleCompanyListView(APIView):
@@ -333,9 +350,17 @@ class AllVehiclesListView(APIView):
             qs = qs.filter(vehicle_type=vehicle_type)
         if company:
             qs = qs.filter(vehicle_company__icontains=company)
-        serializer = CustomerAssetSerializer(qs, many=True)
-        return Response(serializer.data)
+        paginator = VehiclePagination()
+        page = paginator.paginate_queryset(qs, request)
+        serializer = CustomerAssetSerializer(page, many=True)
+        return paginator.get_paginated_response(serializer.data)
 
+# ─── Garage Pagination ─────────────────────────────────────
+
+class GaragePagination(PageNumberPagination):
+    page_size = 20
+    page_size_query_param = 'page_size'
+    max_page_size = 100
 
 # ─── Garage Owner ─────────────────────────────────────
 
@@ -349,7 +374,10 @@ class GarageOwnerListCreateView(APIView):
                 Q(name__icontains=q) |
                 Q(phone_number__icontains=q)
             )
-        return Response(GarageOwnerSerializer(qs, many=True).data)
+        paginator = GaragePagination()
+        page = paginator.paginate_queryset(qs, request)
+        serializer = GarageOwnerSerializer(page, many=True)
+        return paginator.get_paginated_response(serializer.data)
 
     def post(self, request):
         logger.info("Garage create requested | garage_name=%s phone=%s",
