@@ -17,7 +17,7 @@ import {
   createVehicleColour,
   listGarageOwners,
 } from "../../api/customers";
-import { createFullJobCard, getCustomerTiers } from "../../api/jobcards";
+import {createFullJobCard,getCustomerTiers,checkVehicle24h,} from "../../api/jobcards";
 import { listServicesWithVehicleType } from "../../api/services";
 import { getSettings } from "../../api/settings";
 import { extractError } from "../../api/axios";
@@ -313,6 +313,26 @@ export default function JobCardCreate() {
   // In JobCardCreate
   const [amountGiven, setAmountGiven] = useState(0);
 
+  /* ── 24-hour rule: one job card per vehicle per 24 hours ── */
+  const [vehicleBlock, setVehicleBlock] = useState(null);
+
+  /* Returns true if a new job card is allowed, false (and opens popup) if blocked */
+  const runVehicle24hCheck = async (vehicleNumber) => {
+    const number = (vehicleNumber || "").trim();
+    if (number.length < 4) return true; // skip half-typed numbers
+    try {
+      const res = await checkVehicle24h(number);
+      if (!res.allowed) {
+        setVehicleBlock({ number, ...res.block });
+        return false;
+      }
+      return true;
+    } catch (err) {
+      console.error("24h vehicle check failed", err);
+      return true; // backend validate() still blocks on submit
+    }
+  };
+
   useEffect(() => {
     getSettings()
       .then((data) => {
@@ -431,6 +451,10 @@ export default function JobCardCreate() {
     }
     setChecking(true);
     try {
+      /* 24-hour rule — stop here and show popup if blocked */
+      const allowed = await runVehicle24hCheck(jobCard.vehicle_number);
+      if (!allowed) return;
+
       const result = await checkVehicle(jobCard.vehicle_number.trim());
       if (result && result.exists) {
         /* Vehicle found — auto-detect if it's a garage vehicle */
@@ -695,7 +719,12 @@ export default function JobCardCreate() {
                 }}
               />
 
-              <Step1 form={jobCard} update={updateJobCard} errors={errors} />
+              <Step1
+                form={jobCard}
+                update={updateJobCard}
+                errors={errors}
+                onVehicleBlur={runVehicle24hCheck}
+              />
             </div>
           )}
 
@@ -848,6 +877,18 @@ export default function JobCardCreate() {
           </div>
         )}
       </div>
+
+      {/* ── 24-hour rule popup ── */}
+      {vehicleBlock && (
+        <Vehicle24hModal
+          block={vehicleBlock}
+          onOpenExisting={() => navigate(`/jobcards/${vehicleBlock.job_card_id}`)}
+          onClose={() => {
+            setVehicleBlock(null);
+            updateJobCard("vehicle_number", "");
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -992,7 +1033,7 @@ function GaragePanel({
 }
 
 /* ─── Step 1: vehicle number, date, entry time only ─────────────────────── */
-function Step1({ form, update, errors }) {
+function Step1({ form, update, errors, onVehicleBlur }) {
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
       <Field label="Date" required error={errors.job_card_date}>
@@ -1009,6 +1050,7 @@ function Step1({ form, update, errors }) {
           onChange={(e) =>
             update("vehicle_number", e.target.value.toUpperCase())
           }
+          onBlur={(e) => onVehicleBlur?.(e.target.value)}
           style={{ textTransform: "uppercase" }}
         />
       </Field>
@@ -1638,6 +1680,46 @@ function UPIModal({ totalPrice }) {
       </p>
       <div className="flex justify-center">
         <UpiQr amount={totalPrice} />
+      </div>
+    </div>
+  );
+}
+
+/* ─── 24-hour rule popup ─────────────────────────────────────────────────── */
+function Vehicle24hModal({ block, onOpenExisting, onClose }) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+      <div className="w-full max-w-md rounded-xl border border-red-800/60 bg-bg-card p-5 shadow-2xl">
+        <h3 className="text-base font-semibold text-red-400 mb-2">
+          Job card already created
+        </h3>
+        <p className="text-sm text-gray-300 leading-relaxed">
+          Vehicle{" "}
+          <span className="font-semibold text-gray-100">{block.number}</span>{" "}
+          already has job card{" "}
+          <span className="font-semibold text-gray-100">
+            {block.job_card_number}
+          </span>{" "}
+          <span className="text-xs text-gray-500">
+            ({block.job_card_status})
+          </span>{" "}
+          created on {block.last_entry_time}.
+        </p>
+        <div className="mt-3 rounded-md border border-border bg-bg-elev px-3 py-2 text-sm">
+          <span className="text-gray-400">New job card allowed after </span>
+          <span className="font-semibold text-gray-100">
+            {block.next_allowed_at}
+          </span>
+          <span className="text-amber-400"> ({block.remaining_text} left)</span>
+        </div>
+        <div className="mt-5 flex justify-end gap-2">
+          <Button variant="secondary" type="button" onClick={onOpenExisting}>
+            Open existing job card
+          </Button>
+          <Button type="button" onClick={onClose}>
+            OK
+          </Button>
+        </div>
       </div>
     </div>
   );

@@ -69,6 +69,7 @@ export default function JobCardDetail() {
   const [selectedService, setSelectedService] = useState(null);
   const [selectedServicePrice, setSelectedServicePrice] = useState(0);
   const [selectedServiceId, setSelectedServiceId] = useState(0);
+  const [editPriceSvc, setEditPriceSvc] = useState(null); // { id, name, price } — service price edit modal
 
   const load = async () => {
     setLoading(true);
@@ -208,6 +209,8 @@ export default function JobCardDetail() {
   if (!job) return <div className="text-gray-400">Job card not found</div>;
 
   const isCompleted = job.job_card_status === 'COMPLETED';
+  /* From backend: true for IN_PROGRESS cards, and for COMPLETED cards only when user is admin */
+  const canEdit = job.can_edit !== false;
 
   return (
     <div>
@@ -239,13 +242,15 @@ export default function JobCardDetail() {
                   <WaIcon /> WhatsApp
                 </Button>
               )}
-              <Link to={`/jobcards/${id}/edit`} className="w-full sm:w-auto">
-                <Button variant="secondary" className="w-full sm:w-auto"><Pencil size={15} /> Edit</Button>
-              </Link>
+              {canEdit && (
+                <Link to={`/jobcards/${id}/edit`} className="w-full sm:w-auto">
+                  <Button variant="secondary" className="w-full sm:w-auto"><Pencil size={15} /> Edit</Button>
+                </Link>
+              )}
               <Button variant="danger" onClick={() => setConfirmDelete(true)} className="w-full sm:w-auto max-sm:py-1.5 max-sm:text-xs">
                 <Trash size={16} /> Delete
               </Button>
-              {isCompleted && (
+              {isCompleted && canEdit && (
                 <Button variant="secondary" onClick={() => setConfirmRevert(true)} loading={reverting} className="w-full sm:w-auto">
                   Revert to In Progress
                 </Button>
@@ -260,6 +265,18 @@ export default function JobCardDetail() {
         }
       />
 
+      {/* ── Completed-card edit notice ── */}
+      {isCompleted && canEdit && (
+        <div className="mb-4 rounded-lg border border-amber-700/50 bg-amber-900/20 px-4 py-2.5 text-sm text-amber-200">
+          This job card is <span className="font-semibold">completed</span>. You can edit it as an admin. Changes update the bill, GST split and stock.
+        </div>
+      )}
+      {isCompleted && !canEdit && (
+        <div className="mb-4 rounded-lg border border-border bg-bg-elev px-4 py-2.5 text-sm text-gray-400">
+          This job card is completed. Only an admin can edit it.
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 space-y-6">
           <div className="bg-bg-card border border-border rounded-xl">
@@ -267,7 +284,7 @@ export default function JobCardDetail() {
               <h2 className="text-base font-semibold text-gray-100 flex items-center gap-2">
                 <Wrench size={16} /> Services
               </h2>
-              {!isCompleted && (
+              {canEdit && (
                 <div className="flex items-center gap-2 flex-wrap">
                   <Button size="sm" variant="secondary" onClick={() => setSalesProductModal(true)}>
                     <ShoppingCart size={14} /> Add Sales Products
@@ -289,11 +306,22 @@ export default function JobCardDetail() {
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <div className="font-medium text-gray-100">{svc.service_name}</div>
-                        <div className="text-xs text-gray-400 mt-0.5">{formatCurrency(svc.price_at_time)}</div>
+                        <div className="text-xs text-gray-400 mt-0.5 flex items-center gap-1.5">
+                          {formatCurrency(svc.price_at_time)}
+                          {canEdit && (
+                            <button
+                              onClick={() => setEditPriceSvc({ id: svc.id, name: svc.service_name, price: svc.price_at_time })}
+                              className="text-gray-500 hover:text-accent"
+                              title="Edit price"
+                            >
+                              <Pencil size={11} />
+                            </button>
+                          )}
+                        </div>
                         <div className="text-xs text-gray-500 mt-0.5">Status: {svc.service_status}</div>
                       </div>
                       <div className="flex items-center gap-2">
-                        <Select value={(svc.service_status || 'pending').toLowerCase()} disabled={isCompleted} onChange={async (e) => {
+                        <Select value={(svc.service_status || 'pending').toLowerCase()} disabled={!canEdit} onChange={async (e) => {
                           const nextStatus = e.target.value;
                           try {
                             await updateJobCardService(svc.id, { service_status: nextStatus });
@@ -312,7 +340,7 @@ export default function JobCardDetail() {
                           <option value="in_progress">In Progress</option>
                           <option value="completed">Completed</option>
                         </Select>
-                        {svc.service_status === 'completed' && !isCompleted && (
+                        {svc.service_status === 'completed' && canEdit && (
                           <button
                             onClick={() => { setServiceJustCompleted(false); setServiceUsageId(svc.id); }}
                             className="text-gray-500 hover:text-gray-200"
@@ -322,7 +350,7 @@ export default function JobCardDetail() {
                           </button>
                         )}
                       </div>
-                      {!isCompleted && (
+                      {canEdit && (
                         <button
                           onClick={() => setConfirmRemoveService(svc.id)}
                           className="text-gray-500 hover:text-red-400"
@@ -339,7 +367,7 @@ export default function JobCardDetail() {
                           className="inline-flex items-center gap-1 bg-bg-elev border border-border text-xs text-gray-200 px-2 py-1 rounded-md"
                         >
                           {emp.employee_name}
-                          {!isCompleted && (
+                          {canEdit && (
                             <button
                               onClick={async () => {
                                 try {
@@ -355,7 +383,7 @@ export default function JobCardDetail() {
                           )}
                         </span>
                       ))}
-                      {!isCompleted && (
+                      {canEdit && (
                         <button
                           onClick={() => setEmployeeModal(svc.id)}
                           className="inline-flex items-center gap-1 bg-bg-elev hover:bg-bg-hover border border-dashed border-border text-xs text-gray-400 px-2 py-1 rounded-md transition-colors"
@@ -377,7 +405,7 @@ export default function JobCardDetail() {
                 <h2 className="text-base font-semibold text-gray-100 flex items-center gap-2">
                   <ShoppingCart size={16} /> Sales Products
                 </h2>
-                {!isCompleted && (
+                {canEdit && (
                   <Button size="sm" variant="secondary" onClick={() => setSalesProductModal(true)}>
                     <Plus size={14} /> Add
                   </Button>
@@ -394,7 +422,7 @@ export default function JobCardDetail() {
                     </div>
                     <div className="flex items-center gap-3 shrink-0">
                       <span className="text-sm font-semibold text-gray-100">{formatCurrency(sp.line_total)}</span>
-                      {!isCompleted && (
+                      {canEdit && (
                         <button
                           onClick={() => setConfirmRemoveSalesProduct(sp.id)}
                           className="text-gray-500 hover:text-red-400"
@@ -614,6 +642,12 @@ export default function JobCardDetail() {
         confirmText="Remove"
       />
 
+      <EditServicePriceModal
+        service={editPriceSvc}
+        onClose={() => setEditPriceSvc(null)}
+        onSaved={reload}
+      />
+
       <AddSalesProductModal
         open={salesProductModal}
         onClose={() => setSalesProductModal(false)}
@@ -632,6 +666,50 @@ function Detail({ label, value }) {
       <dt className="text-gray-500 shrink-0">{label}</dt>
       <dd className="text-gray-200 text-right">{value}</dd>
     </div>
+  );
+}
+
+/* ─── Edit price of a service already on the job card ─────────────────────── */
+function EditServicePriceModal({ service, onClose, onSaved }) {
+  const toast = useToast();
+  const [price, setPrice] = useState('');
+  const [saving, setSaving] = useState(false);
+  const open = !!service;
+
+  useEffect(() => { if (open) setPrice(String(service.price ?? '')); }, [open]); // eslint-disable-line
+
+  const save = async () => {
+    const value = Number(price);
+    if (price === '' || isNaN(value) || value < 0) { toast.error('Enter a valid price'); return; }
+    setSaving(true);
+    try {
+      await updateJobCardService(service.id, { price_at_time: value });
+      toast.success('Price updated — bill recalculated');
+      onSaved();
+      onClose();
+    } catch (err) {
+      toast.error(extractError(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={`Edit Price — ${service?.name || ''}`}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>Cancel</Button>
+          <Button onClick={save} loading={saving}>Save</Button>
+        </>
+      }
+    >
+      <Field label="Price (₹, before GST)" required>
+        <Input type="number" step="0.01" min="0" value={price} onChange={(e) => setPrice(e.target.value)} />
+      </Field>
+    </Modal>
   );
 }
 

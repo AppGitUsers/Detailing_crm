@@ -112,22 +112,36 @@ function CustomerActions() {
   return null;
 }
 
+const CUSTOMERS_PAGE_SIZE = 20;
+
 /* ═══ Customers tab ══════════════════════════════════════════════════════════ */
 function CustomersTab() {
   const navigate = useNavigate();
   const toast = useToast();
   const [loading, setLoading] = useState(true);
   const [customers, setCustomers] = useState([]);
+  const [count, setCount] = useState(0);
+  const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [modal, setModal] = useState(null);
   const [confirmDel, setConfirmDel] = useState(null);
   const [delLoading, setDelLoading] = useState(false);
 
-  const load = async () => {
+  const totalPages = Math.max(1, Math.ceil(count / CUSTOMERS_PAGE_SIZE));
+
+  const load = async (p = page) => {
     setLoading(true);
     try {
-      const data = await listCustomers(search ? { name: search } : undefined);
-      setCustomers(Array.isArray(data) ? data : (data.results || []));
+      const params = { page: p, page_size: CUSTOMERS_PAGE_SIZE };
+      if (search) params.name = search;
+      const data = await listCustomers(params);
+      if (Array.isArray(data)) {
+        setCustomers(data);
+        setCount(data.length);
+      } else {
+        setCustomers(data.results || []);
+        setCount(data.count ?? (data.results || []).length);
+      }
     } catch (err) {
       toast.error(extractError(err));
     } finally {
@@ -135,9 +149,10 @@ function CustomersTab() {
     }
   };
 
-  useEffect(() => { load(); /* eslint-disable-next-line */ }, []);
+  useEffect(() => { load(page); /* eslint-disable-next-line */ }, [page]);
   useEffect(() => {
-    const t = setTimeout(load, 300);
+    setPage(1);
+    const t = setTimeout(() => load(1), 300);
     return () => clearTimeout(t);
     // eslint-disable-next-line
   }, [search]);
@@ -149,7 +164,7 @@ function CustomersTab() {
       await deleteCustomer(confirmDel.id);
       toast.success('Customer deleted');
       setConfirmDel(null);
-      load();
+      load(page);
     } catch (err) {
       toast.error(extractError(err));
     } finally {
@@ -231,10 +246,35 @@ function CustomersTab() {
               </div>
             ))}
           </div>
+
+          {/* Pagination */}
+          <div className="flex items-center justify-between gap-3 mt-4">
+            <span className="text-xs text-gray-500">
+              {count} customer{count !== 1 ? 's' : ''} · Page {page} of {totalPages}
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                <ChevronLeft size={14} /> Prev
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={page >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              >
+                Next <ChevronRight size={14} />
+              </Button>
+            </div>
+          </div>
         </>
       )}
 
-      <CustomerFormModal modal={modal} onClose={() => setModal(null)} onSaved={load} />
+      <CustomerFormModal modal={modal} onClose={() => setModal(null)} onSaved={() => load(page)} />
       <ConfirmDialog
         open={!!confirmDel}
         onClose={() => setConfirmDel(null)}
@@ -248,29 +288,41 @@ function CustomersTab() {
 }
 
 /* ═══ Vehicles tab ═══════════════════════════════════════════════════════════ */
+const VEHICLES_PAGE_SIZE = 1;
+
 function VehiclesTab() {
   const navigate = useNavigate();
   const toast = useToast();
   const [loading, setLoading] = useState(true);
   const [vehicles, setVehicles] = useState([]);
+  const [count, setCount] = useState(0);
+  const [page, setPage] = useState(1);
   const [companies, setCompanies] = useState([]);
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('');
   const [companyFilter, setCompanyFilter] = useState('');
 
+  const totalPages = Math.max(1, Math.ceil(count / VEHICLES_PAGE_SIZE));
+
   useEffect(() => {
     listVehicleCompanies({}).then(d => setCompanies(Array.isArray(d) ? d : [])).catch(() => { });
   }, []);
 
-  const load = async () => {
+  const load = async (p = page) => {
     setLoading(true);
     try {
-      const params = {};
+      const params = { page: p, page_size: VEHICLES_PAGE_SIZE };
       if (search) params.search = search;
       if (typeFilter) params.vehicle_type = typeFilter;
       if (companyFilter) params.company = companyFilter;
-      const data = await listAllVehicles(Object.keys(params).length ? params : undefined);
-      setVehicles(Array.isArray(data) ? data : []);
+      const data = await listAllVehicles(params);
+      if (Array.isArray(data)) {
+        setVehicles(data);
+        setCount(data.length);
+      } else {
+        setVehicles(data.results || []);
+        setCount(data.count ?? (data.results || []).length);
+      }
     } catch (err) {
       toast.error(extractError(err));
     } finally {
@@ -278,8 +330,10 @@ function VehiclesTab() {
     }
   };
 
+  useEffect(() => {load(page);}, [page]);
   useEffect(() => {
-    const t = setTimeout(load, 300);
+    setPage(1);
+    const t = setTimeout(() => load(1), 300);
     return () => clearTimeout(t);
     // eslint-disable-next-line
   }, [search, typeFilter, companyFilter]);
@@ -428,6 +482,30 @@ function VehiclesTab() {
                 </div>
               );
             })}
+          </div>
+          {/* Pagination */}
+          <div className="flex items-center justify-between gap-3 mt-4">
+            <span className="text-xs text-gray-500">
+              {count} vehicle{count !== 1 ? 's' : ''} · Page {page} of {totalPages}
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                <ChevronLeft size={14} /> Prev
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={page >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              >
+                Next <ChevronRight size={14} />
+              </Button>
+            </div>
           </div>
         </>
       )}
