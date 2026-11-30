@@ -85,6 +85,7 @@ class JobCardSerializer(serializers.ModelSerializer):
     customer_id        = serializers.IntegerField(source='customer.id', read_only=True)
     customer_name      = serializers.CharField(source='customer.customer_name', read_only=True, allow_null = True)
     phone_number       = serializers.CharField(source='customer.phone_number', read_only=True)
+    customer_email     = serializers.CharField(source='customer.email', read_only=True, allow_null=True)   # used by Edit page
     employee_name      = serializers.CharField(source='employee.employee_name', read_only=True, default=None)
     garage_owner_id    = serializers.IntegerField(source='garage_owner.id', read_only=True, allow_null=True)
     garage_name        = serializers.SerializerMethodField()
@@ -411,6 +412,136 @@ class FullJobCardCreateSerializer(serializers.Serializer):
     def to_representation(self, instance):
         return JobCardSerializer(instance).data
 
+# ── Edit job card details (customer + vehicle + core fields) ─────────────────
+# Used by PATCH jobcards/<pk>/edit-details/. Every field is optional — send only
+# what changed. Works on IN_PROGRESS and COMPLETED cards (permission is checked
+# in the view: completed cards are admin-only).
+
+class JobCardEditDetailsSerializer(serializers.Serializer):
+    # Job card core
+    job_card_date              = serializers.DateField(required=False)
+    vehicle_kilometers         = serializers.DecimalField(max_digits=10, decimal_places=2, required=False, allow_null=True)
+    vehicle_entry_time         = serializers.DateTimeField(required=False)
+    vehicle_exit_time          = serializers.DateTimeField(required=False, allow_null=True)
+    vehicle_expected_exit_time = serializers.DateTimeField(required=False, allow_null=True)
+    complaints                 = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    gst_percent                = serializers.DecimalField(max_digits=5, decimal_places=2, required=False,
+                                                          min_value=Decimal('0'), max_value=Decimal('100'))
+    employee                   = serializers.IntegerField(required=False)
+    vehicle_sub_type           = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+
+    # Customer (updates the linked Customer record)
+    customer_name  = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    customer_phone = serializers.CharField(required=False)
+    customer_email = serializers.EmailField(required=False, allow_blank=True, allow_null=True)
+
+    # Vehicle (updates the linked CustomerAsset record)
+    vehicle_number  = serializers.CharField(required=False)
+    vehicle_name    = serializers.CharField(required=False, allow_blank=True)
+    vehicle_company = serializers.CharField(required=False, allow_blank=True)
+    vehicle_model   = serializers.CharField(required=False, allow_blank=True)
+    vehicle_colour  = serializers.CharField(required=False, allow_blank=True)
+    vehicle_type    = serializers.ChoiceField(choices=CustomerAsset.VEHICLE_TYPE, required=False)
+
+    CORE_FIELDS = ['job_card_date', 'vehicle_kilometers', 'vehicle_entry_time',
+                   'vehicle_exit_time', 'vehicle_expected_exit_time', 'complaints', 'gst_percent']
+    VEHICLE_FIELDS = ['vehicle_name', 'vehicle_company', 'vehicle_model', 'vehicle_colour', 'vehicle_type']
+
+    def validate_employee(self, value):
+        from apps.employees.models import Employee
+        if not Employee.objects.filter(pk=value).exists():
+            raise serializers.ValidationError('Employee not found.')
+        return value
+
+    def validate(self, attrs):
+        jc       = self.instance
+        asset    = jc.customer_asset
+        customer = jc.customer or asset.customer
+        touches_customer = any(k in attrs for k in ('customer_name', 'customer_phone', 'customer_email'))
+
+        if touches_customer and jc.garage_owner_id:
+            raise serializers.ValidationError({
+                'customer': 'This is a garage job card. Edit the garage details from the Garages tab.'
+            })
+
+        if 'customer_phone' in attrs:
+            phone = normalize_phone(attrs['customer_phone'])
+            if len(phone) != 10:
+                raise serializers.ValidationError({'customer_phone': 'Enter a valid 10-digit phone number.'})
+            if Customer.objects.filter(phone_number=phone).exclude(pk=customer.pk).exists():
+                raise serializers.ValidationError({'customer_phone': 'Another customer already uses this phone number.'})
+            attrs['customer_phone'] = phone
+
+        email = attrs.get('customer_email')
+        if email:
+            if Customer.objects.filter(email__iexact=email).exclude(pk=customer.pk).exists():
+                raise serializers.ValidationError({'customer_email': 'Another customer already uses this email.'})
+
+        if 'vehicle_number' in attrs:
+            number = attrs['vehicle_number'].strip().upper()
+            if not number:
+                raise serializers.ValidationError({'vehicle_number': 'Vehicle number cannot be empty.'})
+            if CustomerAsset.objects.filter(vehicle_number__iexact=number).exclude(pk=asset.pk).exists():
+                raise serializers.ValidationError({'vehicle_number': 'Another vehicle is already registered with this number.'})
+            attrs['vehicle_number'] = number
+
+        return attrs
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        from .utils import recalculate_total, recompute_payment_gst
+        jc = instance
+        vd = validated_data
+
+        # 1. Job card core fields
+        for f in self.CORE_FIELDS:
+            if f in vd:
+                setattr(jc, f, vd[f])
+        if 'employee' in vd:
+            jc.employee_id = vd['employee']
+        if 'vehicle_sub_type' in vd:
+            jc.vehicle_sub_type = vd['vehicle_sub_type'] or None
+        jc.save()
+
+        # 2. Customer record
+        customer = jc.customer or jc.customer_asset.customer
+        cust_changed = False
+        for src, dst in (('customer_name', 'customer_name'),
+                         ('customer_phone', 'phone_number'),
+                         ('customer_email', 'email')):
+            if src in vd:
+                setattr(customer, dst, vd[src] or (None if dst == 'email' else vd[src]))
+                cust_changed = True
+        if cust_changed:
+            customer.save()   # Customer.save() normalizes phone + empty email -> None
+
+        # 3. Vehicle record
+        asset = jc.customer_asset
+        veh_changed = False
+        for f in self.VEHICLE_FIELDS:
+            if f in vd:
+                setattr(asset, f, vd[f] or '')
+                veh_changed = True
+        if 'vehicle_number' in vd:
+            asset.vehicle_number = vd['vehicle_number']
+            veh_changed = True
+        if 'vehicle_sub_type' in vd:
+            asset.vehicle_sub_type = vd['vehicle_sub_type'] or ''
+            veh_changed = True
+        if veh_changed:
+            asset.save()
+
+        # 4. GST % changed -> recompute totals and the GST split of existing payments
+        if 'gst_percent' in vd:
+            recalculate_total(jc)
+            recompute_payment_gst(jc)
+
+        logger.info("Job card details edited | number=%s fields=%s", jc.job_card_number, sorted(vd.keys()))
+        return jc
+
+    def to_representation(self, instance):
+        return JobCardSerializer(instance).data
+
 class JobCardProductUsageReadSerializer(serializers.ModelSerializer):
     inventory_id   = serializers.IntegerField(source='product.id', read_only=True)
     product_name   = serializers.CharField(source='product.product.product_name', read_only=True)
@@ -721,14 +852,48 @@ class SalesOrderCreateSerializer(serializers.Serializer):
 
 
 class JobCardCustomerSerializer(serializers.ModelSerializer):
-    customer_id = serializers.IntegerField(read_only = True)
-    id = serializers.IntegerField()
-    job_card_number = serializers.CharField( read_only = True)
-    job_card_date = serializers.DateField( read_only = True)
-    job_card_status = serializers.CharField(read_only = True)
-    total_amount = serializers.DecimalField(max_digits=10, decimal_places=2, read_only = True)
-    vehicle_number = serializers.CharField(source= "customer_asset.vehicle_number", read_only = True)
+    customer_id     = serializers.IntegerField(read_only=True)
+    id              = serializers.IntegerField()
+    job_card_number = serializers.CharField(read_only=True)
+    job_card_date   = serializers.DateField(read_only=True)
+    job_card_status = serializers.CharField(read_only=True)
+    vehicle_number  = serializers.CharField(source="customer_asset.vehicle_number", read_only=True)
+
+    # Money — calculated the same way as the job card detail page
+    total_amount    = serializers.SerializerMethodField()
+    paid_amount     = serializers.SerializerMethodField()
+    outstanding     = serializers.SerializerMethodField()
+    payment_status  = serializers.SerializerMethodField()
+
     class Meta:
         model = JobCard
-        fields = ['customer_id', 'job_card_number', 'job_card_date', 'total_amount', 'job_card_status', 'vehicle_number', 'id']
-        order_by = ['job_card_date']
+        fields = ['id', 'customer_id', 'job_card_number', 'job_card_date', 'job_card_status',
+                  'vehicle_number', 'total_amount', 'paid_amount', 'outstanding', 'payment_status']
+
+    def _money(self, obj):
+        services = sum((s.price_at_time for s in obj.job_card_services.all()), Decimal('0'))
+        gst      = services * (obj.gst_percent or Decimal('0')) / Decimal('100')
+        sales    = sum((sp.unit_price * sp.quantity for sp in obj.sales_products.all()), Decimal('0'))
+        grand    = (services + gst + sales).quantize(Decimal('0.01'))
+        paid     = sum((p.amount for p in obj.payments.all()), Decimal('0')).quantize(Decimal('0.01'))
+        return grand, paid
+
+    def get_total_amount(self, obj):
+        grand, _ = self._money(obj)
+        return str(grand)
+
+    def get_paid_amount(self, obj):
+        _, paid = self._money(obj)
+        return str(paid)
+
+    def get_outstanding(self, obj):
+        grand, paid = self._money(obj)
+        return str(max(grand - paid, Decimal('0')))
+
+    def get_payment_status(self, obj):
+        grand, paid = self._money(obj)
+        if grand <= 0 or paid <= 0:
+            return 'unpaid'
+        if paid >= grand:
+            return 'paid'
+        return 'partial'

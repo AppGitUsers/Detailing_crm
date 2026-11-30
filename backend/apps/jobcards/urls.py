@@ -24,6 +24,7 @@ from .views import (
     JobCardCustomerView,
     JobCardVehicleNumberView,
     VehicleJobCardCheckView,
+    JobCardEditDetailsView,
 )
 
 urlpatterns = [
@@ -33,6 +34,7 @@ urlpatterns = [
     path('<int:pk>/', JobCardDetailView.as_view(), name='jobcard-detail'),
     path('customerHistory/<int:customer_id>/',JobCardCustomerView.as_view(),name='jobcard-customer-history' ),
     path('VehicleNumber/<int:vehicle_id>/',JobCardVehicleNumberView.as_view(), name='jobcard-vehicle-number'),
+    path('<int:pk>/edit-details/', JobCardEditDetailsView.as_view(), name='jobcard-edit-details'),
 
     # JobCard Services
     path('<int:jobcard_pk>/services/', JobCardServiceListCreateView.as_view(), name='jobcard-service-list'),

@@ -34,10 +34,35 @@ from .serializers import (
     SalesInventorySerializer,
     SalesOrderSerializer,
     SalesOrderCreateSerializer,
+    JobCardEditDetailsSerializer,
 )
 from apps.services.models import ServiceProduct
 from apps.vendors.models import Inventory
 import time
+
+
+# ─── Edit permission ──────────────────────────────────
+# IN_PROGRESS job cards: anyone logged in can edit.
+# COMPLETED job cards:   only admin (UserProfile.role == 'admin') or superuser.
+
+def can_edit_jobcard(request, jobcard):
+    if jobcard.job_card_status != 'COMPLETED':
+        return True
+    user = getattr(request, 'user', None)
+    if not user or not user.is_authenticated:
+        return False
+    if user.is_superuser:
+        return True
+    profile = getattr(user, 'profile', None)
+    return bool(profile and profile.role == 'admin')
+
+
+def edit_denied_response(jobcard):
+    logger.warning("Edit denied on completed job card | number=%s", jobcard.job_card_number)
+    return Response(
+        {'error': 'This job card is completed. Only an admin can edit it.'},
+        status=status.HTTP_403_FORBIDDEN,
+    )
 
 # ─── JobCard ──────────────────────────────────────────
 
@@ -205,17 +230,20 @@ class JobCardDetailView(APIView):
                 {'error': 'Job card not found'},
                 status=status.HTTP_404_NOT_FOUND
             )
-        serializer = JobCardSerializer(jobcard)
-        return Response(serializer.data)
+        data = JobCardSerializer(jobcard).data
+        data['can_edit'] = can_edit_jobcard(request, jobcard)   # React uses this to show/hide Edit buttons
+        return Response(data)
 
     def put(self, request, pk):
         jobcard = self.get_object(pk)
-        
+
         if not jobcard:
             return Response(
                 {'error': 'Job card not found'},
                 status=status.HTTP_404_NOT_FOUND
             )
+        if not can_edit_jobcard(request, jobcard):
+            return edit_denied_response(jobcard)
 
         old_status = jobcard.job_card_status
         logger.info("Job card update requested | number=%s old_status=%s",
@@ -308,6 +336,26 @@ class JobCardDetailView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+class JobCardEditDetailsView(APIView):
+    """PATCH jobcards/<pk>/edit-details/ — edit customer, vehicle and core job card fields.
+    Send only the fields that changed. Completed cards: admin only."""
+
+    def patch(self, request, pk):
+        try:
+            jobcard = JobCard.objects.select_related('customer', 'customer_asset__customer').get(pk=pk)
+        except JobCard.DoesNotExist:
+            return Response({'error': 'Job card not found'}, status=status.HTTP_404_NOT_FOUND)
+        if not can_edit_jobcard(request, jobcard):
+            return edit_denied_response(jobcard)
+
+        serializer = JobCardEditDetailsSerializer(jobcard, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        updated = serializer.save()
+        data = JobCardSerializer(updated).data
+        data['can_edit'] = can_edit_jobcard(request, updated)
+        return Response(data)
+
+
 # ─── JobCard Service ──────────────────────────────────
 
 class JobCardServiceListCreateView(APIView):
@@ -328,13 +376,8 @@ class JobCardServiceListCreateView(APIView):
                 status=status.HTTP_404_NOT_FOUND
             )
 
-        if jobcard.job_card_status == 'COMPLETED':
-            logger.warning("Add service rejected: job card completed | number=%s service=%s",
-                           jobcard.job_card_number, request.data.get('service'))
-            return Response(
-                {'error': 'Cannot add service to completed job card'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+        if not can_edit_jobcard(request, jobcard):
+            return edit_denied_response(jobcard)
 
         data = request.data.copy()
         data['job_card'] = jobcard.id
@@ -372,6 +415,7 @@ class JobCardServiceListCreateView(APIView):
                 for sp in ServiceProduct.objects.filter(service=jc_service.service)
             ])
             recalculate_total(jobcard)
+            recompute_payment_gst(jobcard)   # GST total changed -> re-split existing payments
             logger.info("Service added to job card | jobcard=%s service_id=%s price=%s products_linked=%s",
                         jobcard.job_card_number, jc_service.service_id,
                         jc_service.price_at_time, len(products))
@@ -390,10 +434,18 @@ class JobCardServiceDeleteView(APIView):
                 {'error': 'Not found'},
                 status=status.HTTP_404_NOT_FOUND
             )
+        if not can_edit_jobcard(request, jc_service.job_card):
+            return edit_denied_response(jc_service.job_card)
         old_status = jc_service.service_status
         serializer = JobCardServiceSerializer(jc_service, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         updated = serializer.save()
+        if 'price_at_time' in request.data:
+            # Price edited -> job card totals and payment GST split must follow
+            recalculate_total(updated.job_card)
+            recompute_payment_gst(updated.job_card)
+            logger.info("Job card service price edited | jobcard=%s service=%s price=%s",
+                        updated.job_card.job_card_number, updated.service_id, updated.price_at_time)
         if old_status != updated.service_status:
             logger.info("Job card service toggled | jobcard=%s service=%s %s -> %s",
                         updated.job_card.job_card_number, updated.service_id,
@@ -435,8 +487,23 @@ class JobCardServiceDeleteView(APIView):
                 status=status.HTTP_404_NOT_FOUND
             )
         jobcard = jc_service.job_card
-        jc_service.delete()
-        recalculate_total(jobcard)
+        if not can_edit_jobcard(request, jobcard):
+            return edit_denied_response(jobcard)
+
+        with transaction.atomic():
+            # Give back stock used by this service BEFORE the cascade deletes the usage rows
+            usages = JobCardProductUsage.objects.select_related('product').filter(
+                job_card_product__job_card_service=jc_service
+            )
+            for usage in usages:
+                inv = usage.product   # FK to Inventory
+                inv.quantity_available += usage.quantity_used
+                inv.save(update_fields=['quantity_available'])
+            jc_service.delete()
+            recalculate_total(jobcard)
+            recompute_payment_gst(jobcard)
+        logger.info("Service removed from job card | jobcard=%s restocked_usages=%s",
+                    jobcard.job_card_number, len(usages))
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -460,6 +527,8 @@ class JobCardEmployeeListCreateView(APIView):
                 {'error': 'Job card service not found'},
                 status=status.HTTP_404_NOT_FOUND
             )
+        if not can_edit_jobcard(request, jc_service.job_card):
+            return edit_denied_response(jc_service.job_card)
         data = request.data.copy()
         data['job_card_service'] = jc_service.id
         serializer = JobCardEmployeeSerializer(data=data)
@@ -472,12 +541,14 @@ class JobCardEmployeeListCreateView(APIView):
 class JobCardEmployeeDeleteView(APIView):
     def delete(self, request, pk):
         try:
-            jce = JobCardEmployee.objects.get(pk=pk)
+            jce = JobCardEmployee.objects.select_related('job_card_service__job_card').get(pk=pk)
         except JobCardEmployee.DoesNotExist:
             return Response(
                 {'error': 'Not found'},
                 status=status.HTTP_404_NOT_FOUND
             )
+        if not can_edit_jobcard(request, jce.job_card_service.job_card):
+            return edit_denied_response(jce.job_card_service.job_card)
         jce.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -646,9 +717,13 @@ class JobCardProductUsageListCreateView(APIView):
 
     def post(self, request, jc_product_id):
         try:
-            jc_product = JobCardProduct.objects.select_related('service_product__product').get(pk=jc_product_id)
+            jc_product = JobCardProduct.objects.select_related(
+                'service_product__product', 'job_card_service__job_card'
+            ).get(pk=jc_product_id)
         except JobCardProduct.DoesNotExist:
             return Response({'error': 'JobCardProduct not found'}, status=status.HTTP_404_NOT_FOUND)
+        if not can_edit_jobcard(request, jc_product.job_card_service.job_card):
+            return edit_denied_response(jc_product.job_card_service.job_card)
 
         serializer = JobCardProductUsageCreateSerializer(
             data=request.data,
@@ -665,9 +740,14 @@ class JobCardProductUsageDeleteView(APIView):
     @transaction.atomic
     def delete(self, request, pk):
         try:
-            usage = JobCardProductUsage.objects.select_related('product').get(pk=pk)
+            usage = JobCardProductUsage.objects.select_related(
+                'product', 'job_card_product__job_card_service__job_card'
+            ).get(pk=pk)
         except JobCardProductUsage.DoesNotExist:
             return Response({'error': 'Usage not found'}, status=status.HTTP_404_NOT_FOUND)
+        jobcard = usage.job_card_product.job_card_service.job_card
+        if not can_edit_jobcard(request, jobcard):
+            return edit_denied_response(jobcard)
 
         inv = usage.product  # FK to Inventory
         inv.quantity_available = inv.quantity_available + usage.quantity_used
@@ -970,11 +1050,8 @@ class JobCardSalesProductListCreateView(APIView):
         except JobCard.DoesNotExist:
             return Response({'error': 'Job card not found'}, status=status.HTTP_404_NOT_FOUND)
 
-        if job_card.job_card_status == 'COMPLETED':
-            return Response(
-                {'error': 'Cannot add products to a completed job card'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        if not can_edit_jobcard(request, job_card):
+            return edit_denied_response(job_card)
 
         serializer = JobCardSalesProductCreateSerializer(
             data=request.data,
@@ -996,6 +1073,8 @@ class JobCardSalesProductDeleteView(APIView):
             return Response({'error': 'Not found'}, status=status.HTTP_404_NOT_FOUND)
 
         job_card = sp.job_card
+        if not can_edit_jobcard(request, job_card):
+            return edit_denied_response(job_card)
         inv = sp.inventory
         inv.quantity_available += sp.quantity
         inv.save(update_fields=['quantity_available'])
@@ -1533,11 +1612,13 @@ class SalesOrderPublicView(APIView):
         })
 
 class JobCardCustomerView(APIView):
-    def get(self,request,customer_id):
-        print(customer_id)
-        qs = JobCard.objects.filter(customer_id = customer_id)
-        response = JobCardCustomerSerializer(qs, many = True)
-        return Response(response.data)
+    def get(self, request, customer_id):
+        qs = (JobCard.objects
+              .filter(customer_id=customer_id)
+              .select_related('customer_asset')
+              .prefetch_related('job_card_services', 'sales_products', 'payments')
+              .order_by('-job_card_date', '-id'))
+        return Response(JobCardCustomerSerializer(qs, many=True).data)
 
 class JobCardVehicleNumberView(APIView):
     def get(self, request, vehicle_id):
