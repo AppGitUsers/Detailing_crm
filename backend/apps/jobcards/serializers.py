@@ -357,6 +357,12 @@ class FullJobCardCreateSerializer(serializers.Serializer):
                 if val and getattr(asset, field) != val:
                     setattr(asset, field, val)
                     changed = True
+            # Transfer ownership when this job card resolves to a different
+            # customer than the one currently on record for this vehicle
+            # (e.g. a garage-owned vehicle picked up by a customer).
+            if asset.customer_id != customer.id:
+                asset.customer = customer
+                changed = True
             if changed:
                 asset.save()
 

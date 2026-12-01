@@ -457,6 +457,39 @@ export default function JobCardCreate() {
 
       const result = await checkVehicle(jobCard.vehicle_number.trim());
       if (result && result.exists) {
+        /* Garage-owned vehicle, but staff explicitly chose "Customer" this time —
+           don't reuse the garage. Collect the new owner in Step 2 instead;
+           ownership is transferred to them when the job card is submitted. */
+        if (result.is_garage && ownerType === "customer") {
+          setVehicleMatch({
+            customer: result.customer,
+            vehicle: result.vehicle,
+            viaStep2: true,
+            priorGarage: result.garage,
+          });
+          setVehicleSubType(result.vehicle?.vehicle_sub_type || "");
+          setVehicle((v) => ({
+            ...v,
+            vehicle_name: result.vehicle?.vehicle_name || "",
+            vehicle_company: result.vehicle?.vehicle_company || "",
+            vehicle_model: result.vehicle?.vehicle_model || "",
+            vehicle_colour: result.vehicle?.vehicle_colour || "",
+            vehicle_type: result.vehicle?.vehicle_type || "four_wheeler",
+          }));
+          setCustomerMatch(null);
+          setMatchedTier(null);
+          if (prefill?.selected_service?.length) {
+            const priceMap = {};
+            prefill.selected_service.forEach((s) => {
+              priceMap[s.selected_service] = parseFloat(s.amount);
+              toggleService(s.selected_service);
+            });
+            setServicePrices(priceMap);
+          }
+          setStep(2);
+          return;
+        }
+
         /* Vehicle found — auto-detect if it's a garage vehicle */
         if (result.is_garage && result.garage) {
           setOwnerType("garage");
@@ -644,7 +677,10 @@ export default function JobCardCreate() {
             }
           : {
               job_card: jobCardCore,
-              customer: vehicleMatch
+              /* vehicleMatch.viaStep2 means this vehicle was a garage's car and is
+                 being transferred to a customer collected in Step 2 — use that
+                 customer, not the garage's stale proxy on vehicleMatch. */
+              customer: vehicleMatch && !vehicleMatch.viaStep2
                 ? {
                     is_new: false,
                     id: vehicleMatch.customer?.id ?? null,
@@ -685,8 +721,9 @@ export default function JobCardCreate() {
     }
   };
 
-  /* Step 2 is always skipped when vehicle is matched */
-  const skippedCustomer = !!vehicleMatch;
+  /* Step 2 is skipped when vehicle is matched — except during an ownership
+     transfer (viaStep2), where Step 2 is shown to collect the new owner. */
+  const skippedCustomer = !!vehicleMatch && !vehicleMatch.viaStep2;
 
   return (
     <div>
@@ -745,6 +782,7 @@ export default function JobCardCreate() {
               customerMatch={customerMatch}
               ownerType={ownerType}
               selectedGarage={selectedGarage}
+              transferFromGarage={vehicleMatch?.viaStep2 ? vehicleMatch.priorGarage : null}
             />
           )}
 
@@ -771,6 +809,10 @@ export default function JobCardCreate() {
               errors={errors}
               ownerType={ownerType}
               selectedGarage={selectedGarage}
+              transferPending={!!vehicleMatch?.viaStep2}
+              incomingCustomerName={
+                customerMatch?.customer?.customer_name || customer.customer_name
+              }
             />
           )}
           {step === 4 && (
@@ -809,7 +851,7 @@ export default function JobCardCreate() {
                 <Button
                   variant="secondary"
                   type="button"
-                  onClick={() => setStep(vehicleMatch ? 1 : 2)}
+                  onClick={() => setStep(vehicleMatch && !vehicleMatch.viaStep2 ? 1 : 2)}
                 >
                   <ChevronLeft size={14} /> Back
                 </Button>
@@ -1081,6 +1123,7 @@ function Step2({
   customerMatch,
   ownerType,
   selectedGarage,
+  transferFromGarage,
 }) {
   const handleCompanySelect = async (name, isNew) => {
     updateVehicle("vehicle_company", name);
@@ -1100,6 +1143,14 @@ function Step2({
 
   return (
     <div className="space-y-6">
+      {transferFromGarage && (
+        <div className="bg-amber-900/20 border border-amber-700/50 rounded-lg p-3 text-sm text-amber-100">
+          This vehicle is currently linked to garage{" "}
+          <span className="font-semibold">{transferFromGarage.garage_name}</span>.
+          Enter the new owner's details below — ownership will be transferred to
+          them when this job card is submitted.
+        </div>
+      )}
       {/* ── Customer / Garage section ── */}
       {ownerType === "garage" && selectedGarage ? (
         <div className="bg-sky-900/20 border border-sky-700/50 rounded-lg p-3 text-sm">
@@ -1301,6 +1352,8 @@ function Step3({
   errors,
   ownerType,
   selectedGarage,
+  transferPending,
+  incomingCustomerName,
 }) {
   const [serviceSearch, setServiceSearch] = useState("");
   if (loading) return <Loading label="Loading services..." />;
@@ -1366,7 +1419,17 @@ function Step3({
           </span>
         </div>
       )}
-      {matchedVehicle && ownerType !== "garage" && matchedCustomer && (
+      {matchedVehicle && ownerType !== "garage" && transferPending && (
+        <div className="bg-amber-900/20 border border-amber-700/50 rounded-md p-3 text-sm text-amber-100">
+          Transferring vehicle{" "}
+          <span className="font-semibold">{matchedVehicle.vehicle_number}</span>{" "}
+          from garage{" "}
+          <span className="font-semibold">{matchedCustomer?.customer_name}</span>{" "}
+          to{" "}
+          <span className="font-semibold">{incomingCustomerName || "the new owner"}</span>
+        </div>
+      )}
+      {matchedVehicle && ownerType !== "garage" && !transferPending && matchedCustomer && (
         <div className="bg-emerald-900/20 border border-emerald-800 rounded-md p-3 text-sm text-emerald-100">
           Matched existing vehicle{" "}
           <span className="font-semibold">{matchedVehicle.vehicle_number}</span>{" "}
