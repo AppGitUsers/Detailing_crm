@@ -527,7 +527,8 @@ function GaragesTab() {
     setLoading(true);
     try {
       const data = await listGarageOwners(search ? { q: search } : undefined);
-      setGarages(Array.isArray(data) ? data : []);
+      // API returns a paginated object { count, results: [...] }, not a plain list
+      setGarages(Array.isArray(data) ? data : (data?.results || []));
     } catch (err) {
       toast.error(extractError(err));
     } finally {

@@ -359,7 +359,7 @@ export default function JobCardCreate() {
     if (ownerType !== "garage") return;
     setLoadingGarages(true);
     listGarageOwners(garageSearch ? { q: garageSearch } : undefined)
-      .then((d) => setGarages(Array.isArray(d) ? d : []))
+      .then((d) => setGarages(Array.isArray(d) ? d : (d?.results || [])))
       .catch(() => {})
       .finally(() => setLoadingGarages(false));
     // eslint-disable-next-line
